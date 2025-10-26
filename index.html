@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Gin Rummy</title>
+<style>
+body { font-family: sans-serif; text-align: center; padding: 10px; background: #0b3d91; color: #fff; }
+h1 { margin-bottom: 5px; }
+.hand-row { display: flex; justify-content: center; margin: 10px; gap: 5px; position: relative; flex-wrap: wrap; }
+.card { width: 70px; cursor: pointer; transition: transform 0.2s; border-radius: 8px; }
+.card:hover { transform: translateY(-10px); }
+.meld { border: 3px solid #00ff00; border-radius: 8px; }
+.deadwood { border: 3px solid #ff4444; border-radius: 8px; }
+#table { display: flex; justify-content: center; align-items: center; gap: 50px; margin: 20px 0; }
+#deck, #discardPile { width: 80px; cursor: pointer; border-radius: 8px; }
+#turnIndicator { font-weight: bold; font-size: 20px; margin: 10px; }
+button { font-size: 16px; padding: 8px 12px; margin: 5px; border-radius: 6px; border: none; background: #fff; color: #0b3d91; font-weight: bold; }
+button:hover { background: #ffeb3b; cursor: pointer; }
+#log { white-space: pre-line; border: 1px solid #ccc; padding: 10px; height: 150px; overflow-y: auto; color: #000; background: #fff; border-radius: 8px; text-align: left; }
+input { padding: 5px; font-size: 16px; margin: 0 5px; border-radius: 5px; border: none; }
+.disabled { opacity: 0.5; pointer-events: none; }
+
+/* Animation class */
+.card.move-to {
+    position: absolute;
+    z-index: 1000;
+    transition: transform 0.3s ease;
+}
+</style>
+</head>
+<body>
+<h1>Gin Rummy</h1>
+
+<div>
+<input id="playerName" placeholder="Your name">
+<input id="gameId" placeholder="Game ID">
+<button onclick="connect()">Join Game</button>
+<button onclick="resetGame()">Reset Game</button>
+<button onclick="knock()">Knock</button>
+</div>
+
+<h2 id="turnIndicator">Turn: N/A</h2>
+
+<!-- Opponent's hand (face-down) -->
+<div id="opponentHand" class="hand-row"></div>
+
+<!-- Deck and discard pile -->
+<div id="table">
+<img id="deck" src="cards/back.png" onclick="draw('deck')">
+<img id="discardPile" src="cards/back.png" onclick="draw('discard')">
+</div>
+
+<!-- Player hand (face-up) -->
+<div id="playerHand" class="hand-row"></div>
+
+<h2>Scores</h2>
+<div>Player 1: <span id="score0">0</span> | Player 2: <span id="score1">0</span></div>
+
+<h2>Game Log</h2>
+<pre id="log"></pre>
+
+<script>
+let ws, playerIdx = null, gameState = {};
+
+function log(msg) {
+    const logEl = document.getElementById("log");
+    logEl.textContent += msg + "\n";
+    logEl.scrollTop = logEl.scrollHeight;
+}
+
+function connect() {
+    const playerName = document.getElementById("playerName").value.trim();
+    const gameId = document.getElementById("gameId").value.trim();
+    if (!playerName || !gameId) {
+        alert("Please enter both name and game ID.");
+        return;
+    }
+    const url = `wss://tccc-gin-rummy.onrender.com/ws/game/${gameId}/${playerName}`;
+    ws = new WebSocket(url);
+    log(`Connecting to ${url}...`);
+    ws.onopen = () => log("✅ Connected to server");
+    ws.onmessage = (e) => handleEvent(JSON.parse(e.data));
+    ws.onclose = () => log("❌ Disconnected from server");
+    ws.onerror = (err) => log("⚠️ Connection error: " + err.message);
+}
+
+function handleEvent(data) {
+    switch(data.event){
+        case "joined":
+            playerIdx = data.player_idx;
+            log(`Joined game as Player ${playerIdx + 1}`);
+            updateState(data);
+            break;
+        case "player_joined":
+            log(`Player ${data.name} joined as Player ${data.player_idx + 1}`);
+            break;
+        case "player_left":
+            log(`Player ${data.name} left`);
+            break;
+        case "state_update":
+            gameState = data;
+            updateState(data);
+            break;
+        case "error":
+            log(`Error: ${data.message}`);
+            break;
+        case "round_over":
+            log(`🏆 Round Over! Winner: Player ${data.winner + 1}`);
+            gameState.scores = data.scores;
+            updateScores();
+            break;
+        case "game_reset":
+            log("🔄 Game has been reset!");
+            gameState = {};
+            updateState(gameState);
+            break;
+    }
+}
+
+function cardToImage(card) {
+    if(!card) return "cards/back.png";
+
+    const rankMap = {
+        "A": "ace","2": "2","3": "3","4": "4","5": "5","6": "6","7": "7","8": "8","9": "9",
+        "10": "10","J": "jack","Q": "queen","K": "king"
+    };
+
+    const suitMap = { "♠": "spades", "♣": "clubs", "♥": "hearts", "♦": "diamonds" };
+
+    const rank = rankMap[card.slice(0, -1)];
+    const suit = suitMap[card.slice(-1)];
+
+    if(!rank || !suit) return "cards/back.png";
+    return `cards/${rank}_of_${suit}.png`;
+}
+
+function updateState(state) {
+    if(!state.hands) return;
+    updateHand(state.hands[playerIdx], playerIdx, 'playerHand');
+    const opponentIdx = 1 - playerIdx;
+    const opponentCards = state.hands[opponentIdx] ? state.hands[opponentIdx].map(c=>null) : [];
+    updateHand(opponentCards, opponentIdx, 'opponentHand');
+    updateDiscard(state.discard_top);
+    updateTurnIndicator(state.turn);
+    updateScores();
+}
+
+function updateHand(hand, idx, elementId) {
+    const handDiv = document.getElementById(elementId);
+    handDiv.innerHTML = "";
+    if(!hand) return;
+    const melds = gameState.melds ? gameState.melds[idx] || [] : [];
+
+    hand.forEach(card => {
+        const img = document.createElement("img");
+        if(idx === playerIdx) {
+            img.src = card ? cardToImage(card) : "cards/back.png";
+            img.className = card ? (melds.includes(card) ? "card meld" : "card deadwood") : "card";
+            if(card) img.onclick = () => discard(card);
+        } else {
+            img.src = "cards/back.png";  
+            img.className = "card";
+        }
+        handDiv.appendChild(img);
+    });
+
+    if(idx === playerIdx) highlightKnockable();
+    updateButtons();
+}
+
+function updateDiscard(card) {
+    document.getElementById("discardPile").src = card ? cardToImage(card) : "cards/back.png";
+}
+
+function updateTurnIndicator(turn) {
+    const turnEl = document.getElementById("turnIndicator");
+    if(turn === null || turn === undefined){
+        turnEl.textContent = "Turn: N/A";
+    } else {
+        turnEl.textContent = `Turn: Player ${turn + 1}` + (turn === playerIdx ? " (Your turn)" : "");
+    }
+    updateButtons();
+}
+
+function updateScores() {
+    document.getElementById("score0").textContent = gameState.scores ? gameState.scores[0] : 0;
+    document.getElementById("score1").textContent = gameState.scores ? gameState.scores[1] : 0;
+}
+
+function updateButtons() {
+    const isMyTurn = gameState.turn === playerIdx;
+    document.getElementById("deck").style.pointerEvents = isMyTurn ? "auto" : "none";
+    document.getElementById("discardPile").style.pointerEvents = isMyTurn ? "auto" : "none";
+}
+
+function draw(source) {
+    if(!ws || gameState.turn !== playerIdx) return;
+    ws.send(JSON.stringify({event: "draw", source}));
+}
+
+function discard(card) {
+    if(!ws) return;
+    ws.send(JSON.stringify({event: "discard", card}));
+}
+
+function knock() {
+    if(!ws) return;
+    ws.send(JSON.stringify({event: "knock"}));
+}
+
+function resetGame() {
+    if(!ws) return;
+    ws.send(JSON.stringify({event: "reset_game"}));
+}
+
+function highlightKnockable() {
+    const canKnock = gameState.deadwood && gameState.deadwood[playerIdx] <= 10;
+    document.querySelectorAll("#playerHand img").forEach(img => {
+        img.style.borderColor = canKnock ? "#ffff00" : img.classList.contains("meld") ? "#00ff00" : "#ff4444";
+    });
+}
+</script>
+</body>
+</html>
